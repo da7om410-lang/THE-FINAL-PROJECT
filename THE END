@@ -1,0 +1,127 @@
+import os
+import tkinter as tk
+from tkinter import filedialog
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import warnings
+warnings.filterwarnings('ignore')
+
+# ── 0. اختر ملف CSV يدويًا ────────────────────────────────────
+root = tk.Tk()
+root.withdraw()  # إخفاء نافذة Tkinter الرئيسية
+
+file_path = filedialog.askopenfilename(
+    title="اختر ملف vehicles.csv",
+    filetypes=[("CSV files", "*.csv"), ("All files", "*.*")]
+)
+
+if not file_path:
+    raise SystemExit("لم يتم اختيار أي ملف، تم إيقاف البرنامج.")
+
+csv_path = file_path
+print("Selected file:", csv_path)
+
+# ── 1. إنشاء مجلدات الإخراج بجوار السكربت ────────────────────
+base_dir = os.path.dirname(os.path.abspath(__file__))  # مسار السكربت نفسه
+data_dir = os.path.join(base_dir, "data")
+cleaned_dir = os.path.join(data_dir, "cleaned")
+
+os.makedirs(data_dir, exist_ok=True)
+os.makedirs(cleaned_dir, exist_ok=True)
+
+# ── 2. تحميل البيانات ─────────────────────────────────────────
+df = pd.read_csv(csv_path)
+print(f"Shape: {df.shape[0]:,} rows × {df.shape[1]} columns")
+print(df.head())
+
+# ── 3. أنواع البيانات ─────────────────────────────────────────
+df.info()
+df['year']     = df['year'].fillna(0).astype(int)
+df['odometer'] = df['odometer'].fillna(0).astype(int)
+print("Fixed dtypes ✓")
+
+# ── 4. القيم المفقودة ─────────────────────────────────────────
+missing     = df.isnull().sum().sort_values(ascending=False)
+missing_pct = (missing / len(df) * 100).round(2)
+print(pd.DataFrame({'Missing Count': missing, 'Missing %': missing_pct}))
+
+df.drop(columns=['size'], inplace=True, errors='ignore')
+
+cat_fill = ['cylinders','condition','drive','paint_color',
+            'type','manufacturer','model','title_status',
+            'transmission','fuel']
+for col in cat_fill:
+    if col in df.columns:
+        df[col].fillna('unknown', inplace=True)
+
+before = len(df)
+df = df[(df['price'] > 0) & (df['odometer'] > 0)]
+print(f"Dropped {before - len(df):,} rows with price=0 or odometer=0")
+
+# ── 5. التكرارات ──────────────────────────────────────────────
+dup = df.duplicated().sum()
+print(f"Duplicates: {dup:,}")
+if dup > 0:
+    df.drop_duplicates(inplace=True)
+
+# ── 6. القيم الشاذة في السعر ───────────────────────────────────
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+axes[0].boxplot(df['price'], vert=False)
+axes[0].set_title('Price — Before Capping')
+axes[0].set_xlabel('Price (USD)')
+
+cap_99      = df['price'].quantile(0.99)
+df['price'] = df['price'].clip(upper=cap_99)
+print(f"Capped at 99th percentile: ${cap_99:,.0f}")
+
+axes[1].boxplot(df['price'], vert=False)
+axes[1].set_title('Price — After Capping')
+axes[1].set_xlabel('Price (USD)')
+plt.tight_layout()
+
+outlier_plot_path = os.path.join(cleaned_dir, 'price_outlier_plot.png')
+plt.savefig(outlier_plot_path, dpi=150)
+plt.show()
+print("Saved plot →", outlier_plot_path)
+
+# ── 7. دالة clean_data() ─────────────────────────────────────
+def clean_data(filepath: str) -> pd.DataFrame:
+    raw = pd.read_csv(filepath)
+    raw['year']     = raw['year'].fillna(0).astype(int)
+    raw['odometer'] = raw['odometer'].fillna(0).astype(int)
+    raw.drop(columns=['size'], inplace=True, errors='ignore')
+    cat_cols = ['cylinders','condition','drive','paint_color',
+                'type','manufacturer','model','title_status',
+                'transmission','fuel']
+    for col in cat_cols:
+        if col in raw.columns:
+            raw[col].fillna('unknown', inplace=True)
+    raw = raw[(raw['price'] > 0) & (raw['odometer'] > 0)]
+    raw.drop_duplicates(inplace=True)
+    cap_99       = raw['price'].quantile(0.99)
+    raw['price'] = raw['price'].clip(upper=cap_99)
+    raw.reset_index(drop=True, inplace=True)
+    return raw
+
+df_clean = clean_data(csv_path)
+print(f"clean_data() → {df_clean.shape[0]:,} rows × {df_clean.shape[1]} columns")
+
+# ── 8. الفحوصات ───────────────────────────────────────────────
+key_cols = ['price', 'odometer', 'year', 'manufacturer']
+assert df_clean[key_cols].isnull().sum().sum() == 0
+print("Check 1 PASSED ✓ — No nulls in key columns")
+
+assert (df_clean['price'] > 0).all()
+print("Check 2 PASSED ✓ — All prices > 0")
+
+assert len(df_clean) > 10_000
+assert {'price','odometer','year','manufacturer','model'}.issubset(df_clean.columns)
+print(f"Check 3 PASSED ✓ — {len(df_clean):,} rows, all columns present")
+
+# ── 9. حفظ الملف المنظف ───────────────────────────────────────
+clean_csv_path = os.path.join(cleaned_dir, 'vehicles_clean.csv')
+df_clean.to_csv(clean_csv_path, index=False)
+print("Saved →", clean_csv_path)
